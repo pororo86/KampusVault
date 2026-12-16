@@ -31,7 +31,7 @@ export default function App() {
   const toast = useCallback((type, message) => {
     const id = Math.random().toString(36).slice(2);
     setToasts((t) => [...t, { id, type, message }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4000);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 7000);
   }, []);
 
   // Tema
