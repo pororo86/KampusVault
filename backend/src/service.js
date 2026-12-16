@@ -33,6 +33,18 @@ const DEFAULTS = {
 const ORDER = Object.keys(DEFAULTS);
 
 const storage = () => getClient().storage;
+async function logActivity(eventType, bucketName = null, filePath = null, details = {}) {
+  const { error } = await getClient().from('activity_logs').insert({
+    event_type: eventType,
+    bucket_name: bucketName,
+    file_path: filePath,
+    details,
+  });
+
+  if (error) {
+    console.error('[ACTIVITY LOG ERROR]', error.message);
+  }
+}
 
 function check(error, fallback = 'Gagal mengakses Supabase Storage.') {
   if (!error) return;
@@ -189,26 +201,188 @@ async function contents(bucket, folder) {
 async function createFolder(bucket, name) {
   assertBucket(bucket);
   name = assertFolder(String(name || '').trim());
+
   const root = await listDir(bucket, '');
-  if (root.some((i) => i.name === name)) throw new HttpError(409, `Folder "${name}" sudah ada.`);
+  if (root.some((i) => i.name === name)) {
+    throw new HttpError(409, `Folder "${name}" sudah ada.`);
+  }
+
   const { error } = await storage().from(bucket).upload(`${name}/${PLACEHOLDER}`, Buffer.alloc(0), {
     contentType: 'text/plain',
     upsert: true,
   });
+
   check(error, 'Gagal membuat folder.');
+
+  // Catat folder ke PostgreSQL.
+  const { data: category, error: categoryError } = await getClient().from('categories').select('id').eq('bucket_name', bucket).single();
+
+  if (categoryError || !category) {
+    throw new HttpError(500, 'Kategori bucket tidak ditemukan.');
+  }
+
+  const { error: folderError } = await getClient().from('folders').upsert(
+    {
+      category_id: category.id,
+      name,
+      folder_path: name,
+    },
+    { onConflict: 'category_id,folder_path' },
+  );
+
+  if (folderError) {
+    console.error('Gagal mencatat folder:', folderError);
+    throw new HttpError(500, 'Folder dibuat di Storage, tetapi gagal dicatat di PostgreSQL.');
+  }
+
   return { name, fileCount: 0, size: 0 };
 }
 
 async function deleteFolder(bucket, folder) {
   assertBucket(bucket);
   assertFolder(folder);
-  const items = await listDir(bucket, folder);
-  if (items.length) {
-    const { error } = await storage()
-      .from(bucket)
-      .remove(items.map((i) => `${folder}/${i.name}`));
-    check(error, 'Gagal menghapus folder.');
+
+  // Pastikan kategori bucket tersedia di PostgreSQL.
+  const { data: category, error: categoryError } = await getClient().from('categories').select('id').eq('bucket_name', bucket).single();
+
+  if (categoryError || !category) {
+    throw new HttpError(500, 'Kategori bucket tidak ditemukan.');
   }
+
+  // Kumpulkan seluruh objek Storage, termasuk placeholder
+  // dan file di dalam subfolder.
+  const objectPaths = [];
+
+  async function collectObjects(prefix) {
+    const items = await listDir(bucket, prefix);
+
+    for (const item of items) {
+      const itemPath = `${prefix}/${item.name}`;
+
+      if (item.id === null || item.id === undefined) {
+        await collectObjects(itemPath);
+      } else {
+        objectPaths.push(itemPath);
+      }
+    }
+  }
+
+  await collectObjects(folder);
+
+  // Hapus objek Storage dalam kelompok.
+  for (let i = 0; i < objectPaths.length; i += 100) {
+    const batch = objectPaths.slice(i, i + 100);
+
+    const { error } = await storage().from(bucket).remove(batch);
+
+    check(error, 'Gagal menghapus isi folder dari Storage.');
+  }
+
+  // Escape karakter khusus untuk pola LIKE PostgreSQL.
+  const escapedFolder = folder.replace(/[\\%_]/g, '\\$&');
+
+  // Hapus metadata file di dalam folder dan subfolder.
+  const { error: fileError } = await getClient().from('files').delete().eq('category_id', category.id).like('storage_path', `${escapedFolder}/%`);
+
+  if (fileError) {
+    console.error('Gagal menghapus metadata file:', fileError);
+    throw new HttpError(500, 'Isi Storage terhapus, tetapi metadata file gagal dihapus.');
+  }
+
+  // Hapus metadata subfolder terlebih dahulu.
+  const { error: childFolderError } = await getClient().from('folders').delete().eq('category_id', category.id).like('folder_path', `${escapedFolder}/%`);
+
+  if (childFolderError) {
+    console.error('Gagal menghapus metadata subfolder:', childFolderError);
+    throw new HttpError(500, 'Metadata subfolder gagal dihapus.');
+  }
+
+  // Hapus metadata folder utama.
+  const { error: folderError } = await getClient().from('folders').delete().eq('category_id', category.id).eq('folder_path', folder);
+
+  if (folderError) {
+    console.error('Gagal menghapus metadata folder:', folderError);
+    throw new HttpError(500, 'Metadata folder gagal dihapus.');
+  }
+}
+
+async function finalizeUpload(bucket, filePath) {
+  assertBucket(bucket);
+
+  if (typeof filePath !== 'string' || !filePath || filePath.startsWith('/') || filePath.includes('\\') || filePath.split('/').some((part) => !part || part === '.' || part === '..')) {
+    throw new HttpError(400, 'Path file tidak valid.');
+  }
+
+  const parts = filePath.split('/');
+  const filename = parts.pop();
+  const folder = parts.join('/');
+
+  if (!filename || filename === PLACEHOLDER) {
+    throw new HttpError(400, 'Nama file tidak valid.');
+  }
+
+  if (parts.some((part) => !FOLDER_RE.test(part))) {
+    throw new HttpError(400, 'Path folder tidak valid.');
+  }
+
+  const items = await listDir(bucket, folder);
+  const item = items.find((entry) => isFile(entry) && entry.name === filename);
+
+  if (!item) {
+    throw new HttpError(404, 'File belum ditemukan di Storage.');
+  }
+
+  const { data: category, error: categoryError } = await getClient().from('categories').select('id').eq('bucket_name', bucket).single();
+
+  if (categoryError || !category) {
+    throw new HttpError(500, 'Kategori bucket tidak ditemukan di PostgreSQL.');
+  }
+
+  let folderId = null;
+
+  if (folder) {
+    const { data: folderRecord, error: folderError } = await getClient().from('folders').select('id').eq('category_id', category.id).eq('folder_path', folder).maybeSingle();
+
+    if (folderError) {
+      throw new HttpError(500, 'Gagal mencari metadata folder.');
+    }
+
+    folderId = folderRecord ? folderRecord.id : null;
+  }
+
+  const metadata = item.metadata || {};
+  const extension = extOf(filename);
+
+  const { data, error } = await getClient()
+    .from('files')
+    .upsert(
+      {
+        category_id: category.id,
+        folder_id: folderId,
+        name: filename,
+        storage_path: filePath,
+        mime_type: metadata.mimetype || metadata.contentType || MIME[extension] || null,
+        extension: extension || null,
+        size_bytes: Number(metadata.size) || 0,
+        uploaded_at: item.created_at || item.updated_at || new Date().toISOString(),
+      },
+      { onConflict: 'category_id,storage_path' },
+    )
+    .select('id,name,storage_path')
+    .single();
+
+  if (error) {
+    console.error('Gagal menyimpan metadata upload:', error);
+    throw new HttpError(500, 'File tersimpan di Storage, tetapi metadata gagal dicatat.');
+  }
+
+  await logActivity('upload', bucket, filePath, {
+    file_name: filename,
+    file_size: Number(metadata.size) || 0,
+    extension: extension || null,
+  });
+
+  return data;
 }
 
 /* ---------- file ---------- */
@@ -235,9 +409,28 @@ async function signUpload(bucket, folder, filename, size) {
 
 async function deleteFile(bucket, filePath) {
   assertBucket(bucket);
-  if (!filePath || filePath.includes('..') || filePath.startsWith('/')) throw new HttpError(400, 'Path file tidak valid.');
+
+  if (!filePath || filePath.startsWith('/') || filePath.includes('\\') || filePath.split('/').some((part) => !part || part === '.' || part === '..')) {
+    throw new HttpError(400, 'Path file tidak valid.');
+  }
+
+  // Hapus file dari Storage terlebih dahulu.
   const { error } = await storage().from(bucket).remove([filePath]);
   check(error, 'Gagal menghapus file.');
+
+  // Hapus metadata dari PostgreSQL.
+  const { data: category, error: categoryError } = await getClient().from('categories').select('id').eq('bucket_name', bucket).single();
+
+  if (categoryError || !category) {
+    throw new HttpError(500, 'Kategori bucket tidak ditemukan.');
+  }
+
+  const { error: dbError } = await getClient().from('files').delete().eq('category_id', category.id).eq('storage_path', filePath);
+
+  if (dbError) {
+    console.error('Gagal menghapus metadata file:', dbError);
+    throw new HttpError(500, 'File terhapus dari Storage, tetapi metadata gagal dihapus.');
+  }
 }
 
 /* ---------- pencarian ---------- */
@@ -282,4 +475,4 @@ async function seed() {
   return { created };
 }
 
-module.exports = { overview, createBucket, deleteBucket, contents, createFolder, deleteFolder, signUpload, deleteFile, search, seed, ALLOWED_EXT, DEFAULTS };
+module.exports = { overview, createBucket, deleteBucket, contents, createFolder, deleteFolder, signUpload, finalizeUpload, deleteFile, search, seed, ALLOWED_EXT, DEFAULTS };
