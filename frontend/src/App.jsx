@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Boxes, Command, Moon, Sun } from 'lucide-react';
+import { Boxes, Moon, Sun, Search } from 'lucide-react';
 import { api } from './lib/api.js';
 import { ACCEPT_EXT, bucketColor } from './lib/utils.js';
 import Sidebar from './components/Sidebar.jsx';
@@ -8,6 +8,8 @@ import Explorer from './components/Explorer.jsx';
 import Preview from './components/Preview.jsx';
 import CommandPalette from './components/CommandPalette.jsx';
 import { ConfirmModal, PromptModal, Toasts } from './components/ui.jsx';
+
+function SearchIcon() { return <Search size={14} />; }
 
 export default function App() {
   const [buckets, setBuckets] = useState([]);
@@ -23,7 +25,7 @@ export default function App() {
   const [palette, setPalette] = useState(false);
   const [toasts, setToasts] = useState([]);
   const [uploading, setUploading] = useState(null);
-  const [dark, setDark] = useState(() => localStorage.getItem('kv-theme') === 'dark');
+  const [dark, setDark] = useState(() => localStorage.getItem('kv-theme') !== 'light');
 
   const reload = useCallback(() => setTick((t) => t + 1), []);
   const toast = useCallback((type, message) => {
@@ -171,7 +173,7 @@ export default function App() {
   }[modal.type];
 
   return (
-    <div className="flex min-h-screen">
+    <div className="kv-app">
       <Sidebar
         buckets={buckets}
         active={view.bucket}
@@ -183,53 +185,46 @@ export default function App() {
         onPalette={() => setPalette(true)}
       />
 
-      <main className="flex min-w-0 flex-1 flex-col">
-        {/* Header mobile */}
-        <div className="border-b border-line bg-card p-3 md:hidden">
-          <div className="mb-2 flex items-center justify-between">
-            <span className="flex items-center gap-2 text-sm font-extrabold"><Boxes size={18} className="text-indigo-500" /> KampusVault</span>
-            <span className="flex items-center gap-1">
-              <button className="rounded-lg p-2 text-mute" onClick={() => setPalette(true)} aria-label="Cari"><Command size={16} /></button>
-              <button className="rounded-lg p-2 text-mute" onClick={() => setDark((d) => !d)} aria-label="Tema">{dark ? <Sun size={16} /> : <Moon size={16} />}</button>
-            </span>
+      <main className="kv-main">
+        <header className="kv-topbar">
+          <div className="kv-mobile-brand"><Boxes size={19} /> KampusVault</div>
+          <div className="kv-topbar-context"><span className="kv-context-dot" /> Ruang penyimpanan <span className="kv-topbar-divider">/</span> {view.bucket || 'Overview'}</div>
+          <div className="kv-topbar-actions">
+            <button onClick={() => setPalette(true)} className="kv-top-search"><SearchIcon /> <span>Cari file atau folder</span><kbd>⌘ K</kbd></button>
+            <button onClick={() => setDark((d) => !d)} className="kv-top-theme" aria-label="Ganti tema">{dark ? <Sun size={16} /> : <Moon size={16} />}</button>
           </div>
-          <div className="flex gap-2 overflow-x-auto pb-1">
-            <button className="btn shrink-0" onClick={() => setModal({ type: 'new-bucket' })}>+ Bucket</button>
-            {buckets.map((b) => (
-              <button key={b.name} onClick={() => selectBucket(b.name)}
-                className="shrink-0 rounded-xl border px-3 py-2 font-mono text-[11px]"
-                style={b.name === view.bucket ? { background: bucketColor(b.name) + '1A', borderColor: bucketColor(b.name), color: bucketColor(b.name) } : { borderColor: 'var(--line)' }}>
-                {b.name} · {b.fileCount}
-              </button>
-            ))}
+        </header>
+        <nav className="kv-mobile-buckets">
+          <button className="kv-mobile-add" onClick={() => setModal({ type: 'new-bucket' })}><span>+</span> Bucket</button>
+          {buckets.map((b) => <button key={b.name} onClick={() => selectBucket(b.name)} className={b.name === view.bucket ? 'active' : ''}>{b.name}<span>{b.fileCount}</span></button>)}
+        </nav>
+
+        <div className="kv-main-scroll">
+          <div className="kv-workspace">
+            <Telemetry stats={stats} />
+            <Explorer
+              bucket={view.bucket}
+              folder={view.folder}
+              folders={contents.folders}
+              files={contents.files}
+              results={results}
+              q={q}
+              setQ={setQ}
+              scope={scope}
+              setScope={setScope}
+              uploading={uploading}
+              selectedId={preview?.id}
+              onNavigate={(folder) => { setView({ bucket: view.bucket, folder }); setQ(''); }}
+              onUpload={handleUpload}
+              onNewFolder={() => setModal({ type: 'new-folder' })}
+              onDeleteBucket={() => setModal({ type: 'bucket', data: view.bucket })}
+              onDeleteFolder={(name) => setModal({ type: 'folder', data: name })}
+              onOpenFile={setPreview}
+              onDeleteFile={(f) => setModal({ type: 'file', data: f })}
+              onPalette={() => setPalette(true)}
+              onSeed={handleSeed}
+            />
           </div>
-        </div>
-
-        <Telemetry stats={stats} />
-
-        <div className="flex min-h-0 flex-1">
-          <Explorer
-            bucket={view.bucket}
-            folder={view.folder}
-            folders={contents.folders}
-            files={contents.files}
-            results={results}
-            q={q}
-            setQ={setQ}
-            scope={scope}
-            setScope={setScope}
-            uploading={uploading}
-            selectedId={preview?.id}
-            onNavigate={(folder) => { setView({ bucket: view.bucket, folder }); setQ(''); }}
-            onUpload={handleUpload}
-            onNewFolder={() => setModal({ type: 'new-folder' })}
-            onDeleteBucket={() => setModal({ type: 'bucket', data: view.bucket })}
-            onDeleteFolder={(name) => setModal({ type: 'folder', data: name })}
-            onOpenFile={setPreview}
-            onDeleteFile={(f) => setModal({ type: 'file', data: f })}
-            onPalette={() => setPalette(true)}
-            onSeed={handleSeed}
-          />
           {preview && <Preview file={preview} onClose={() => setPreview(null)} onDelete={(f) => setModal({ type: 'file', data: f })} />}
         </div>
       </main>
