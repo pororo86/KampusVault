@@ -1,7 +1,5 @@
 # KampusVault - Simulasi Cloud Bucket Storage (Vercel + Supabase)
 
-Aplikasi web Bucket Storage untuk institusi pendidikan (UAS Cloud Computing).
-
 | Komponen | Teknologi | Lokasi |
 |---|---|---|
 | Frontend | React (Vite) + Tailwind + Lucide, di-deploy ke **Vercel** | `frontend/` |
@@ -56,19 +54,5 @@ Setiap mengubah environment variable, lakukan **Redeploy**.
 
 Alternatif via CLI: `npm i -g vercel`, lalu `cd backend && vercel --prod` dan `cd frontend && vercel --prod`.
 
-## Checklist pengujian + screenshot laporan
-| Tahap | Yang diuji | Bukti |
-|---|---|---|
-| 1. Bucket (15%) | 5 bucket di sidebar; juga tampil di Supabase > Storage | screenshot app + dashboard Supabase |
-| 2. Folder (20%) | folder tiap bucket sesuai soal; masuk folder + breadcrumb | screenshot per bucket |
-| 3. Upload (15%) | minimal 3 file (PDF/DOCX/XLSX/JPG) per bucket di folder yang sesuai | screenshot daftar file + Supabase |
-| 4. Pencarian (20%) | cari nama file, coba `Ctrl + K`, hasil cocok dengan kata kunci | screenshot hasil |
-| 5. Deploy (30%) | akses URL Vercel publik; `/api/health`; deployment Vercel "Ready" | screenshot browser + dashboard Vercel |
-
 ## API ringkas
 `GET /api/overview` · `POST /api/seed` · `POST /api/buckets` · `DELETE /api/buckets/:bucket` · `GET /api/buckets/:bucket/contents?folder=` · `POST /api/buckets/:bucket/folders` · `DELETE /api/buckets/:bucket/folders/:folder` · `POST /api/buckets/:bucket/upload-url` · `DELETE /api/files?bucket=&path=` · `GET /api/search?q=&bucket=` · `GET /api/health`
-
-## Catatan
-- Nama file dinormalisasi saat unggah (spasi menjadi `_`, karakter khusus dibuang) karena Supabase membatasi karakter pada nama object.
-- Bucket bersifat publik agar pratinjau/unduh mudah. Siapa pun yang tahu URL file dapat membukanya; untuk data sensitif nyata gunakan bucket privat + signed URL.
-- Satu tingkat folder per bucket (`bucket / folder`), sesuai kebutuhan soal.
